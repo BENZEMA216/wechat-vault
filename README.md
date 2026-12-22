@@ -17,10 +17,10 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.gif" alt="WeChat Vault 实机录屏演示（已隐私打码）" width="100%" />
+  <img src="assets/demo.gif" alt="WeChat Vault 实机界面演示（虚构模拟群聊数据）" width="100%" />
 </p>
 <p align="center">
-  <sub>实机录屏演示（联系人姓名、聊天正文与文件名均已隐私打码）：一键扫描发现 1,392 个微信会话 · 全量队列控制 · 本地归档浏览 · SHA-256 与 0700/0600 合规审计</sub>
+  <sub>实机界面演示（使用虚构模拟群聊数据，无马赛克）：一键全量导出队列与断点续传 · 本地归档浏览（Markdown / JSONL / 图片附件 / 真实链接）· SHA-256 与 0700/0600 完整性合规审计</sub>
 </p>
 
 ---

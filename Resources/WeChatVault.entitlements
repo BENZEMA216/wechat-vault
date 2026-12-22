@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  WeChat Vault runs unsandboxed strictly to access macOS official ScreenCaptureKit,
+  Accessibility APIs, and the user's chosen local ~/RawContext/WeChat archive directory.
+  Zero network capabilities or database decryption are used.
+-->
+<dict/>
+</plist>

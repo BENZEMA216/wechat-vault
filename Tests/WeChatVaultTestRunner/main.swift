@@ -19,6 +19,13 @@ struct WeChatVaultTestRunner {
         }
     }
 
+    private static func expectUnwrap<T>(_ value: T?, _ message: String, file: String = #fileID, line: Int = #line) throws -> T {
+        guard let value else {
+            throw AssertionFailure(message: "\(file):\(line) — \(message)")
+        }
+        return value
+    }
+
     private static func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("WeChatVaultTests_\(UUID().uuidString)", isDirectory: true)
@@ -40,6 +47,7 @@ struct WeChatVaultTestRunner {
             ("10. Duplicate sessionKey in checkpoint never traps rebuildManifest", testDuplicateSessionKeyResilience),
             ("11. Symlink traversal defenses (tightenPermissions, deleteJSONLArchive, attachments, dangling links)", testSymlinkTraversalDefenses),
             ("12. Fail-closed corrupt settings sentinel & explicit save recovery", testFailClosedCorruptSettingsSentinel),
+            ("13. Ellipsis filenames (.. / ...) and multi-level nested attachments audit & repair", testEllipsisFilenamesAndDeepNestedAttachments),
         ]
 
         var passed = 0
@@ -684,5 +692,122 @@ struct WeChatVaultTestRunner {
             saveThrew = true
         }
         try expect(saveThrew && (try String(contentsOf: target)) == "original", "save refuses symlinked settings.json")
+    }
+
+    private static func testEllipsisFilenamesAndDeepNestedAttachments() async throws {
+        let tmp = try makeTempDir()
+        let externalDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: tmp)
+            try? FileManager.default.removeItem(at: externalDir)
+        }
+
+        // 1. Chat title containing "..." (ellipsis) must export to MD + JSONL + MANIFEST and pass audit cleanly!
+        let mdExporter = MarkdownExporter()
+        let ellipsisTitle = "项目讨论...方案v2.0"
+        let draft = ChatSessionDraft(
+            title: ellipsisTitle,
+            isGroup: true,
+            source: .ocrAutoScroll,
+            messages: [
+                ChatMessage(sender: "Alice", side: .peer, text: "这是一条包含省略号标题的测试消息", timeLabel: "2026-12-22 19:10"),
+            ]
+        )
+        let mdRes = try mdExporter.export(draft: draft, to: tmp, redaction: .disabled, mergeExisting: false)
+        try expect(mdRes.summary.fileURL.lastPathComponent.contains("..."), "slug preserves interior ellipsis")
+
+        // 2. Multi-level nested attachments: attachments/<chatSlug>/<batchUUID>/<image.jpg> (Share Extension layout)
+        let deepDir = tmp
+            .appendingPathComponent("attachments", isDirectory: true)
+            .appendingPathComponent("sample_chat", isDirectory: true)
+            .appendingPathComponent("11111111-2222-3333-4444-555555555555", isDirectory: true)
+        try FileManager.default.createDirectory(at: deepDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        let deepImg1 = deepDir.appendingPathComponent("photo_1.jpg")
+        let deepImg2 = deepDir.appendingPathComponent("photo_2.jpg")
+        try Data("img-1".utf8).write(to: deepImg1)
+        try Data("img-2".utf8).write(to: deepImg2)
+        _ = chmod(deepImg1.path, 0o644)
+        _ = chmod(deepImg2.path, 0o644)
+
+        // Loose permissions on nested directory & files must be detected before tighten, then repaired cleanly.
+        let beforeRepair = VaultIntegrityAuditor.audit(rootDir: tmp)
+        try expect(beforeRepair.errorCount == 0, "multi-level nested attachment dirs must NOT be flagged as errors (got \(beforeRepair.issues))")
+        try expect(beforeRepair.checkedAttachments == 2, "counts all deeply nested attachment files (got \(beforeRepair.checkedAttachments))")
+        try expect(beforeRepair.issues.contains { $0.code == "loose_permissions" && $0.relativePath.contains("photo_1.jpg") }, "detects loose perms on depth-3 attachment file")
+
+        let fixedCount = VaultIntegrityAuditor.tightenPermissions(in: tmp)
+        try expect(fixedCount >= 3, "tightenPermissions fixes nested dir + files (fixed=\(fixedCount))")
+
+        let store = VaultCheckpointStore()
+        let manifest = try await store.backfillJSONLAndRebuildManifest(in: tmp)
+        try expect(manifest.totalSessions == 1, "manifest rebuilt with ellipsis chat")
+        try expect(manifest.entries.first?.jsonlRelativePath?.contains("...") == true, "JSONL mirror created for ellipsis stem")
+
+        let cleanReport = VaultIntegrityAuditor.audit(rootDir: tmp)
+        try expect(
+            cleanReport.isHealthy && cleanReport.errorCount == 0 && cleanReport.warningCount == 0
+                && cleanReport.checkedMarkdownFiles == 1 && cleanReport.checkedJSONLFiles == 1 && cleanReport.checkedAttachments == 2,
+            "clean vault with ellipsis filename + 2-level nested attachments passes with 0 errors & 0 warnings (issues=\(cleanReport.issues))"
+        )
+
+        // 2b. When WeChat for Agent updates a .md file in place, backfill refreshes the stale .jsonl mirror too!
+        let updatedDraft = ChatSessionDraft(
+            title: ellipsisTitle,
+            isGroup: true,
+            source: .ambientOCR,
+            messages: [
+                ChatMessage(sender: "Alice", side: .peer, text: "这是一条包含省略号标题的测试消息", timeLabel: "2026-12-22 19:10"),
+                ChatMessage(sender: "Bob", side: .peer, text: "外部追加的新消息", timeLabel: "2026-12-22 19:15"),
+            ]
+        )
+        _ = try mdExporter.export(draft: updatedDraft, to: tmp, redaction: .disabled, mergeExisting: true)
+        let futureDate = Date().addingTimeInterval(5)
+        try FileManager.default.setAttributes([.modificationDate: futureDate], ofItemAtPath: mdRes.summary.fileURL.path)
+        let refreshedManifest = try await store.backfillJSONLAndRebuildManifest(in: tmp)
+        try expect(refreshedManifest.entries.first?.messageCount == 2, "manifest reflects updated MD messageCount")
+        let refreshedJSONLURL = tmp.appendingPathComponent(try expectUnwrap(refreshedManifest.entries.first?.jsonlRelativePath, "jsonl path present"))
+        let (_, refreshedMsgs) = try JSONLExporter().readJSONL(at: refreshedJSONLURL)
+        try expect(refreshedMsgs.count == 2, "stale JSONL mirror refreshed when MD is newer (got \(refreshedMsgs.count))")
+
+        // 3. True path traversal entries in MANIFEST.json MUST still be rejected with `path_escape`!
+        let manifestURL = tmp.appendingPathComponent("vault/MANIFEST.json")
+        let evilManifest = VaultManifest(
+            rootDirectoryPath: tmp.path,
+            entries: [
+                VaultManifestEntry(
+                    sessionKey: "evil1",
+                    title: "escape",
+                    isGroup: false,
+                    messageCount: 1,
+                    markdownRelativePath: "chats/../vault/checkpoint.json",
+                    markdownSHA256: String(repeating: "0", count: 64),
+                    jsonlRelativePath: "jsonl/..",
+                    jsonlSHA256: String(repeating: "0", count: 64)
+                ),
+            ]
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        try enc.encode(evilManifest).write(to: manifestURL)
+        _ = chmod(manifestURL.path, 0o600)
+        let escapeReport = VaultIntegrityAuditor.audit(rootDir: tmp)
+        try expect(!escapeReport.isHealthy && escapeReport.issues.contains { $0.code == "path_escape" }, "true path traversal in MANIFEST still blocked")
+
+        // 4. Symlink placed deep inside attachments/<chat>/<batch>/ MUST be detected and NEVER followed by tightenPermissions!
+        let extFile = externalDir.appendingPathComponent("secret.jpg")
+        try Data("secret".utf8).write(to: extFile)
+        _ = chmod(extFile.path, 0o644)
+        let deepLink = deepDir.appendingPathComponent("evil_link.jpg")
+        try FileManager.default.createSymbolicLink(at: deepLink, withDestinationURL: extFile)
+        let deepDirLink = deepDir.appendingPathComponent("evil_subdir")
+        try FileManager.default.createSymbolicLink(at: deepDirLink, withDestinationURL: externalDir)
+
+        let linkReport = VaultIntegrityAuditor.audit(rootDir: tmp)
+        try expect(linkReport.issues.contains { $0.code == "symlink_detected" && $0.relativePath.hasSuffix("evil_link.jpg") }, "detects depth-3 file symlink")
+        try expect(linkReport.issues.contains { $0.code == "symlink_detected" && $0.relativePath.hasSuffix("evil_subdir") }, "detects depth-3 dir symlink")
+
+        _ = VaultIntegrityAuditor.tightenPermissions(in: tmp)
+        var extSt = stat()
+        try expect(lstat(extFile.path, &extSt) == 0 && (extSt.st_mode & 0o777) == 0o644, "tightenPermissions never follows deep symlinks inside attachments/")
     }
 }

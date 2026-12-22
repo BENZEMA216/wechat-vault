@@ -200,9 +200,22 @@ public actor VaultCheckpointStore {
             let stem = summary.fileURL.deletingPathExtension().lastPathComponent
             let jsonlURL = jsonlDir.appendingPathComponent("\(stem).jsonl")
             var st = stat()
+            var existingReachedTop = false
             if lstat(jsonlURL.path, &st) == 0 {
-                if (st.st_mode & S_IFMT) == S_IFREG { continue }
-                throw StoreError.unsafePath(jsonlURL.path)
+                guard (st.st_mode & S_IFMT) == S_IFREG else {
+                    throw StoreError.unsafePath(jsonlURL.path)
+                }
+                var mdSt = stat()
+                let mdIsNewer: Bool
+                if lstat(summary.fileURL.path, &mdSt) == 0 && (mdSt.st_mode & S_IFMT) == S_IFREG {
+                    mdIsNewer = (mdSt.st_mtimespec.tv_sec > st.st_mtimespec.tv_sec)
+                        || (mdSt.st_mtimespec.tv_sec == st.st_mtimespec.tv_sec
+                            && mdSt.st_mtimespec.tv_nsec > st.st_mtimespec.tv_nsec)
+                } else {
+                    mdIsNewer = false
+                }
+                if !mdIsNewer { continue }
+                existingReachedTop = (try? jsonlExporter.readJSONL(at: jsonlURL).meta.reachedTop) ?? false
             }
             guard let loadedDraft = exporter.loadDraft(fromArchivedFile: summary.fileURL),
                   !loadedDraft.messages.isEmpty else {
@@ -225,7 +238,7 @@ public actor VaultCheckpointStore {
             _ = try jsonlExporter.writeJSONL(
                 for: synthResult,
                 rootDir: stdRoot,
-                reachedTop: cpByKey[sessionKey]?.reachedTop ?? false
+                reachedTop: cpByKey[sessionKey]?.reachedTop ?? existingReachedTop
             )
         }
         return try rebuildManifest(in: stdRoot, checkpoint: checkpoint)
@@ -413,31 +426,59 @@ public enum VaultIntegrityAuditor: Sendable {
         var mdOnDisk = Set<String>()
         var jsonlOnDisk = Set<String>()
 
+        func auditAttachmentsDirectory(_ dirURL: URL, relativeDir: String, depth: Int) {
+            let maxAttachmentDepth = 8
+            let items = (try? fm.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil, options: [])) ?? []
+            for item in items {
+                let fileName = item.lastPathComponent
+                if fileName == ".DS_Store" || fileName.hasPrefix(".tmp_") { continue }
+                let rel = "\(relativeDir)/\(fileName)"
+                var itemSt = stat()
+                guard lstat(item.path, &itemSt) == 0 else { continue }
+                let kind = itemSt.st_mode & S_IFMT
+                if kind == S_IFLNK {
+                    issues.append(VaultIntegrityIssue(
+                        severity: .error,
+                        code: "symlink_detected",
+                        relativePath: rel,
+                        message: "发现符号链接（合规存储禁止软链接穿越）"
+                    ))
+                    continue
+                }
+                if kind == S_IFDIR {
+                    guard inspectStat(item, relative: rel, expectedMode: 0o700, expectDirectory: true) else { continue }
+                    if depth >= maxAttachmentDepth {
+                        issues.append(VaultIntegrityIssue(
+                            severity: .warning,
+                            code: "excessive_nesting",
+                            relativePath: rel,
+                            message: "附件子目录嵌套层数过深（超过 \(maxAttachmentDepth) 层），已跳过继续递归"
+                        ))
+                        continue
+                    }
+                    auditAttachmentsDirectory(item, relativeDir: rel, depth: depth + 1)
+                    continue
+                }
+                if inspectStat(item, relative: rel, expectedMode: 0o600, expectDirectory: false) {
+                    checkedAttachments += 1
+                }
+            }
+        }
+
         for name in subdirs {
             let dirURL = stdRoot.appendingPathComponent(name, isDirectory: true)
             guard lstatExists(dirURL.path) else { continue }
             guard inspectStat(dirURL, relative: name, expectedMode: 0o700, expectDirectory: true) else { continue }
+            // `attachments/` may contain multi-level per-chat/batch subdirectories created by WeChat for Agent Share Extension.
+            if name == "attachments" {
+                auditAttachmentsDirectory(dirURL, relativeDir: name, depth: 1)
+                continue
+            }
             let items = (try? fm.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil, options: [])) ?? []
             for item in items {
                 let fileName = item.lastPathComponent
                 if fileName == ".DS_Store" || fileName.hasPrefix(".tmp_") { continue }
                 let rel = "\(name)/\(fileName)"
-                // `attachments/` may contain per-chat subdirectories created by WeChat for Agent Share Extension.
-                if name == "attachments" {
-                    var itemSt = stat()
-                    if lstat(item.path, &itemSt) == 0 && (itemSt.st_mode & S_IFMT) == S_IFDIR {
-                        guard inspectStat(item, relative: rel, expectedMode: 0o700, expectDirectory: true) else { continue }
-                        let nested = (try? fm.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: [])) ?? []
-                        for child in nested {
-                            let childName = child.lastPathComponent
-                            if childName == ".DS_Store" || childName.hasPrefix(".tmp_") { continue }
-                            if inspectStat(child, relative: "\(rel)/\(childName)", expectedMode: 0o600, expectDirectory: false) {
-                                checkedAttachments += 1
-                            }
-                        }
-                        continue
-                    }
-                }
                 guard inspectStat(item, relative: rel, expectedMode: 0o600, expectDirectory: false) else { continue }
                 if name == "chats" && item.pathExtension.lowercased() == "md" {
                     checkedMD += 1
@@ -445,8 +486,6 @@ public enum VaultIntegrityAuditor: Sendable {
                 } else if name == "jsonl" && item.pathExtension.lowercased() == "jsonl" {
                     checkedJSONL += 1
                     jsonlOnDisk.insert(rel)
-                } else if name == "attachments" {
-                    checkedAttachments += 1
                 }
             }
         }
@@ -467,11 +506,7 @@ public enum VaultIntegrityAuditor: Sendable {
                 for entry in manifest.entries {
                     listedMD.insert(entry.markdownRelativePath)
                     let mdURL = stdRoot.appendingPathComponent(entry.markdownRelativePath)
-                    let isDirectChatsChild = entry.markdownRelativePath.hasPrefix("chats/")
-                        && !entry.markdownRelativePath.dropFirst("chats/".count).contains("/")
-                    guard isDirectChatsChild,
-                          !entry.markdownRelativePath.contains("..")
-                    else {
+                    guard Self.isDirectChildRelativePath(entry.markdownRelativePath, inSubdir: "chats") else {
                         issues.append(VaultIntegrityIssue(
                             severity: .error,
                             code: "path_escape",
@@ -509,9 +544,7 @@ public enum VaultIntegrityAuditor: Sendable {
                     if let jRel = entry.jsonlRelativePath, let expectedJSHA = entry.jsonlSHA256 {
                         listedJSONL.insert(jRel)
                         let jURL = stdRoot.appendingPathComponent(jRel)
-                        let isDirectJSONLChild = jRel.hasPrefix("jsonl/")
-                            && !jRel.dropFirst("jsonl/".count).contains("/")
-                        guard isDirectJSONLChild, !jRel.contains("..") else {
+                        guard Self.isDirectChildRelativePath(jRel, inSubdir: "jsonl") else {
                             issues.append(VaultIntegrityIssue(
                                 severity: .error,
                                 code: "path_escape",
@@ -625,31 +658,54 @@ public enum VaultIntegrityAuditor: Sendable {
         }
         _ = fixDescriptorIfSafe(stdRoot.appendingPathComponent("INDEX.md"), mode: 0o600, expectDir: false)
 
+        func tightenAttachmentsDirectory(_ dirURL: URL, depth: Int) {
+            let maxAttachmentDepth = 8
+            guard depth <= maxAttachmentDepth else { return }
+            let items = (try? fm.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: nil, options: [])) ?? []
+            for item in items {
+                let fileName = item.lastPathComponent
+                if fileName == ".DS_Store" || fileName.hasPrefix(".tmp_") { continue }
+                var itemSt = stat()
+                guard lstat(item.path, &itemSt) == 0 else { continue }
+                let kind = itemSt.st_mode & S_IFMT
+                if kind == S_IFDIR {
+                    guard fixDescriptorIfSafe(item, mode: 0o700, expectDir: true) else { continue }
+                    tightenAttachmentsDirectory(item, depth: depth + 1)
+                } else if kind == S_IFREG {
+                    _ = fixDescriptorIfSafe(item, mode: 0o600, expectDir: false)
+                }
+            }
+        }
+
         for name in ["chats", "jsonl", "attachments", "vault"] {
             let dir = stdRoot.appendingPathComponent(name, isDirectory: true)
             // Refuse to enumerate children if subdirectory is a symlink!
             guard fixDescriptorIfSafe(dir, mode: 0o700, expectDir: true) else { continue }
+            if name == "attachments" {
+                tightenAttachmentsDirectory(dir, depth: 1)
+                continue
+            }
             let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [])) ?? []
             for item in items {
                 let fileName = item.lastPathComponent
                 if fileName == ".DS_Store" || fileName.hasPrefix(".tmp_") { continue }
-                if name == "attachments" {
-                    var itemSt = stat()
-                    if lstat(item.path, &itemSt) == 0 && (itemSt.st_mode & S_IFMT) == S_IFDIR {
-                        guard fixDescriptorIfSafe(item, mode: 0o700, expectDir: true) else { continue }
-                        let nested = (try? fm.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: [])) ?? []
-                        for child in nested {
-                            let childName = child.lastPathComponent
-                            if childName == ".DS_Store" || childName.hasPrefix(".tmp_") { continue }
-                            _ = fixDescriptorIfSafe(child, mode: 0o600, expectDir: false)
-                        }
-                        continue
-                    }
-                }
                 _ = fixDescriptorIfSafe(item, mode: 0o600, expectDir: false)
             }
         }
         return fixedCount
+    }
+
+    /// Verifies that `relativePath` is a direct single-component child of `<subdir>/` (e.g. `chats/<file>.md`),
+    /// rejecting parent-directory traversal (`..` / `.` / nested `/`) while allowing filenames containing `...` ellipses.
+    private static func isDirectChildRelativePath(_ relativePath: String, inSubdir subdir: String) -> Bool {
+        let prefix = subdir + "/"
+        guard relativePath.hasPrefix(prefix) else { return false }
+        let fileName = String(relativePath.dropFirst(prefix.count))
+        return !fileName.isEmpty
+            && fileName != "."
+            && fileName != ".."
+            && !fileName.contains("/")
+            && !fileName.contains("\0")
     }
 
     private static func makeISODecoder() -> JSONDecoder {

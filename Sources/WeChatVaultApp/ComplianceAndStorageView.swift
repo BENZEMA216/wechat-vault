@@ -109,8 +109,14 @@ public struct ComplianceAndStorageView: View {
                 .foregroundStyle(.secondary)
 
                 if !report.issues.isEmpty {
+                    let orderedIssues = report.issues.sorted { lhs, rhs in
+                        if lhs.severity != rhs.severity {
+                            return lhs.severity == .error
+                        }
+                        return lhs.relativePath < rhs.relativePath
+                    }
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(report.issues.prefix(12)) { issue in
+                        ForEach(orderedIssues.prefix(12)) { issue in
                             HStack(spacing: 8) {
                                 Image(systemName: issue.severity == .error ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
                                     .foregroundStyle(issue.severity == .error ? .red : .orange)
@@ -121,6 +127,11 @@ public struct ComplianceAndStorageView: View {
                                     .foregroundStyle(.secondary)
                                 Spacer()
                             }
+                        }
+                        if orderedIssues.count > 12 {
+                            Text("…以及其余 \(orderedIssues.count - 12) 项未展开")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .padding(10)

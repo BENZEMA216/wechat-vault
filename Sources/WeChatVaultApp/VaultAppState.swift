@@ -511,7 +511,7 @@ public final class VaultAppState: ObservableObject {
             self.isAuditing = false
             await self.refreshArchiveAndManifest()
             if let rebuildError {
-                self.showToast("重建清单失败（可能存在符号链接异常）：\(rebuildError.localizedDescription)", warning: true)
+                self.showToast("重建清单失败：\(rebuildError.localizedDescription)", warning: true)
             } else {
                 self.showToast("已完成：修复 \(fixed) 项权限，生成 \(newManifest?.totalSessions ?? 0) 条清单校验记录")
             }

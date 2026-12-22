@@ -130,17 +130,21 @@ private struct VaultMainWindow: View {
                             .foregroundStyle(appState.toastIsWarning ? Color.orange : Self.primaryGreen)
                         Text(toast)
                             .font(.callout.weight(.medium))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(
-                        Capsule()
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(.regularMaterial)
                             .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
                     )
                     .overlay(
-                        Capsule().stroke(Color.primary.opacity(0.10), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.primary.opacity(0.10), lineWidth: 1)
                     )
+                    .padding(.horizontal, 20)
                     .padding(.bottom, 16)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }

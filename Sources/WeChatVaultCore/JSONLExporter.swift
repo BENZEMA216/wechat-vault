@@ -179,7 +179,12 @@ public final class JSONLExporter: Sendable {
         try Self.ensurePrivateDirectory(at: jsonlDir)
 
         let stem = exportResult.summary.fileURL.deletingPathExtension().lastPathComponent
-        guard !stem.isEmpty, !stem.contains("/"), !stem.contains("..") else {
+        guard !stem.isEmpty,
+              stem != ".",
+              stem != "..",
+              !stem.contains("/"),
+              !stem.contains("\0")
+        else {
             throw JSONLError.unsafePath(stem)
         }
         let targetURL = jsonlDir.appendingPathComponent("\(stem).jsonl")

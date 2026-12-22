@@ -278,7 +278,8 @@ struct VaultCoreTests {
         // Corrupt the JSON file -> must back up as .corrupt-<hash> and return fail-closed defaults
         try Data("{corrupt-json".utf8).write(to: fileURL)
         let recovered = store.load()
-        #expect(recovered.enablePlanBEnrichment == true)
+        #expect(recovered.redaction == .allEnabled)
+        #expect(recovered.enablePlanBEnrichment == false)
         #expect(recovered.excludedTitles.isEmpty)
 
         let backups = try FileManager.default.contentsOfDirectory(atPath: tmp.path)

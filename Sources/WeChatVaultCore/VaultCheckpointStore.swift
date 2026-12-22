@@ -422,6 +422,22 @@ public enum VaultIntegrityAuditor: Sendable {
                 let fileName = item.lastPathComponent
                 if fileName == ".DS_Store" || fileName.hasPrefix(".tmp_") { continue }
                 let rel = "\(name)/\(fileName)"
+                // `attachments/` may contain per-chat subdirectories created by WeChat for Agent Share Extension.
+                if name == "attachments" {
+                    var itemSt = stat()
+                    if lstat(item.path, &itemSt) == 0 && (itemSt.st_mode & S_IFMT) == S_IFDIR {
+                        guard inspectStat(item, relative: rel, expectedMode: 0o700, expectDirectory: true) else { continue }
+                        let nested = (try? fm.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: [])) ?? []
+                        for child in nested {
+                            let childName = child.lastPathComponent
+                            if childName == ".DS_Store" || childName.hasPrefix(".tmp_") { continue }
+                            if inspectStat(child, relative: "\(rel)/\(childName)", expectedMode: 0o600, expectDirectory: false) {
+                                checkedAttachments += 1
+                            }
+                        }
+                        continue
+                    }
+                }
                 guard inspectStat(item, relative: rel, expectedMode: 0o600, expectDirectory: false) else { continue }
                 if name == "chats" && item.pathExtension.lowercased() == "md" {
                     checkedMD += 1
@@ -617,6 +633,19 @@ public enum VaultIntegrityAuditor: Sendable {
             for item in items {
                 let fileName = item.lastPathComponent
                 if fileName == ".DS_Store" || fileName.hasPrefix(".tmp_") { continue }
+                if name == "attachments" {
+                    var itemSt = stat()
+                    if lstat(item.path, &itemSt) == 0 && (itemSt.st_mode & S_IFMT) == S_IFDIR {
+                        guard fixDescriptorIfSafe(item, mode: 0o700, expectDir: true) else { continue }
+                        let nested = (try? fm.contentsOfDirectory(at: item, includingPropertiesForKeys: nil, options: [])) ?? []
+                        for child in nested {
+                            let childName = child.lastPathComponent
+                            if childName == ".DS_Store" || childName.hasPrefix(".tmp_") { continue }
+                            _ = fixDescriptorIfSafe(child, mode: 0o600, expectDir: false)
+                        }
+                        continue
+                    }
+                }
                 _ = fixDescriptorIfSafe(item, mode: 0o600, expectDir: false)
             }
         }

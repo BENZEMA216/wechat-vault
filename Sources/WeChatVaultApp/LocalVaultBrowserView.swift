@@ -140,7 +140,10 @@ public struct LocalVaultBrowserView: View {
                             }
                             HStack(spacing: 12) {
                                 Text("\(chat.messageCount) 条消息")
-                                if let range = chat.dateRange { Text(range) }
+                                if let range = chat.dateRange {
+                                    Text(range)
+                                        .lineLimit(1)
+                                }
                                 if let sha = entry?.markdownSHA256 {
                                     Text("SHA-256: \(sha.prefix(12))…")
                                         .font(.caption.monospaced())
@@ -149,7 +152,7 @@ public struct LocalVaultBrowserView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         }
-                        Spacer()
+                        Spacer(minLength: 8)
                         HStack(spacing: 8) {
                             Button("复制给 Agent") {
                                 appState.copyArchiveForAgent(chat)
@@ -157,18 +160,21 @@ public struct LocalVaultBrowserView: View {
                             .buttonStyle(.borderedProminent)
                             .tint(Self.primaryGreen)
                             .controlSize(.small)
+                            .fixedSize()
 
                             Button("显示 MD") {
                                 appState.revealMarkdownInFinder(chat)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .fixedSize()
 
                             Button("显示 JSONL") {
                                 appState.revealJSONLInFinder(chat)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .fixedSize()
 
                             Button(role: .destructive) {
                                 appState.deleteAndExcludeArchive(chat)

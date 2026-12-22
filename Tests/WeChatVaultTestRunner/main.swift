@@ -293,9 +293,16 @@ struct WeChatVaultTestRunner {
         try expect(manifest.totalSessions == 1 && manifest.reachedTopSessions == 1, "manifest totals")
         try expect(manifest.entries.first?.jsonlRelativePath != nil, "JSONL mirror generated")
 
+        // Nested per-chat attachment subdirectory (WeChat for Agent Share Extension layout) must pass audit cleanly!
+        let nestedAttDir = tmp.appendingPathComponent("attachments/share-sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedAttDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let nestedAttFile = nestedAttDir.appendingPathComponent("photo.jpg")
+        try Data("jpg-bytes".utf8).write(to: nestedAttFile)
+        _ = chmod(nestedAttFile.path, 0o600)
+
         _ = VaultIntegrityAuditor.tightenPermissions(in: tmp)
         let clean = VaultIntegrityAuditor.audit(rootDir: tmp)
-        try expect(clean.isHealthy && clean.errorCount == 0 && clean.warningCount == 0, "clean vault passes audit with 0 errors & 0 warnings")
+        try expect(clean.isHealthy && clean.errorCount == 0 && clean.warningCount == 0 && clean.checkedAttachments == 1, "clean vault (incl. nested attachment subdir) passes audit with 0 errors & 0 warnings")
 
         // Loose permissions warning + repair
         _ = chmod(mdRes.summary.fileURL.path, 0o644)

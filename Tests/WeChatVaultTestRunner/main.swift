@@ -48,6 +48,7 @@ struct WeChatVaultTestRunner {
             ("11. Symlink traversal defenses (tightenPermissions, deleteJSONLArchive, attachments, dangling links)", testSymlinkTraversalDefenses),
             ("12. Fail-closed corrupt settings sentinel & explicit save recovery", testFailClosedCorruptSettingsSentinel),
             ("13. Ellipsis filenames (.. / ...) and multi-level nested attachments audit & repair", testEllipsisFilenamesAndDeepNestedAttachments),
+            ("14. RawMemoryBridge schema alignment (device_id, content_hash, recalled, reply_to_id)", testRawMemoryBridgeSchemaAlignment),
         ]
 
         var passed = 0
@@ -809,5 +810,49 @@ struct WeChatVaultTestRunner {
         _ = VaultIntegrityAuditor.tightenPermissions(in: tmp)
         var extSt = stat()
         try expect(lstat(extFile.path, &extSt) == 0 && (extSt.st_mode & 0o777) == 0o644, "tightenPermissions never follows deep symlinks inside attachments/")
+    }
+
+    private static func testRawMemoryBridgeSchemaAlignment() async throws {
+        try expect(
+            RawMemoryBridge.defaultDeviceID(environment: ["CONTEXT_HUB_DEVICE_ID": "vault-mac"], hostName: "other.local") == "vault-mac",
+            "defaultDeviceID honors CONTEXT_HUB_DEVICE_ID"
+        )
+        try expect(RawMemoryBridge.defaultDeviceID(environment: [:], hostName: "mbp.local") == "mbp", "short hostname fallback")
+        try expect(RawMemoryBridge.defaultDeviceID(environment: [:], hostName: "") == "mac-local", "mac-local fallback")
+        try expect(RawMemoryBridge.sanitizedReplyToID("srv_1001") == "srv_1001", "valid reply_to_id passes")
+        try expect(RawMemoryBridge.sanitizedReplyToID("0") == nil && RawMemoryBridge.sanitizedReplyToID("bad/id") == nil, "invalid reply_to_id rejected")
+
+        let draft = ChatSessionDraft(
+            title: "项目同步群",
+            isGroup: true,
+            source: .fileImport,
+            messages: [
+                ChatMessage(id: "srv_1001", sender: "Alice", side: .peer, text: "请确认窗口", timestampMs: 1_791_111_111_000, quoteText: "无原生ID"),
+                ChatMessage(id: "srv_1002", sender: "我", side: .selfUser, text: "确认发布", timestampMs: 1_791_111_112_000, sharedURL: "https://example.com/r", replyToId: "srv_1001"),
+                ChatMessage(id: "srv_1003", sender: "Alice", side: .peer, text: "Alice 撤回了一条消息", timestampMs: 1_791_111_113_000, sharedURL: "https://example.com/hidden", replyToId: "srv_1001", recalled: true),
+            ],
+            exportedAt: Date(timeIntervalSince1970: 1_791_111_100)
+        )
+        let events = RawMemoryBridge.buildEvents(draft: draft, deviceID: "vault-bench")
+        try expect(events.count == 3 && JSONSerialization.isValidJSONObject(["events": events]), "3 valid JSON events")
+
+        let ctx0 = try expectUnwrap(events[0]["context"] as? [String: Any], "ctx0")
+        let prov0 = try expectUnwrap(events[0]["provenance"] as? [String: Any], "prov0")
+        try expect(events[0]["device_id"] as? String == "vault-bench", "device_id present")
+        try expect((prov0["content_hash"] as? String)?.count == 16, "16-char content_hash")
+        try expect(ctx0["recalled"] as? Bool == false && ctx0["reply_to_id"] == nil, "no fabricated reply_to_id")
+
+        let ctx1 = try expectUnwrap(events[1]["context"] as? [String: Any], "ctx1")
+        try expect(ctx1["reply_to_id"] as? String == "srv_1001" && ctx1["recalled"] as? Bool == false, "explicit reply_to_id emitted")
+
+        let ctx2 = try expectUnwrap(events[2]["context"] as? [String: Any], "ctx2")
+        let content2 = try expectUnwrap(events[2]["content"] as? [String: Any], "content2")
+        let priv2 = try expectUnwrap(events[2]["privacy"] as? [String: Any], "priv2")
+        try expect(ctx2["recalled"] as? Bool == true && ctx2["message_state"] as? String == "recalled" && ctx2["reply_to_id"] == nil, "recalled state enforced")
+        try expect(content2["url"] == nil && priv2["tier"] as? String == "local_only" && priv2["locked"] as? Bool == true, "recalled privacy fail-closed")
+
+        let legacyJSON = #"{"id":"msg_legacy","sender":"Alice","side":"peer","text":"hello","isGapMarker":false}"#
+        let decoded = try JSONDecoder().decode(ChatMessage.self, from: Data(legacyJSON.utf8))
+        try expect(decoded.replyToId == nil && decoded.recalled == false, "legacy Codable compatibility")
     }
 }

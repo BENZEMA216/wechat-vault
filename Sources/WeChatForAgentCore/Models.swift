@@ -48,6 +48,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     public var quoteText: String?
     public var sharedURL: String?
     public var isGapMarker: Bool
+    public var replyToId: String?
+    public var recalled: Bool
 
     public init(
         id: String? = nil,
@@ -58,7 +60,9 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         timeLabel: String? = nil,
         quoteText: String? = nil,
         sharedURL: String? = nil,
-        isGapMarker: Bool = false
+        isGapMarker: Bool = false,
+        replyToId: String? = nil,
+        recalled: Bool = false
     ) {
         self.sender = sender
         self.side = side
@@ -68,6 +72,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         self.quoteText = quoteText
         self.sharedURL = sharedURL
         self.isGapMarker = isGapMarker
+        self.replyToId = replyToId
+        self.recalled = recalled
         if let id, !id.isEmpty {
             self.id = id
         } else {
@@ -75,6 +81,25 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
             let rawKey = "\(side.rawValue)|\(sender.lowercased())|\(timeLabel ?? "")|\(norm)"
             self.id = "msg_" + TextSanitizer.sha256Prefix(rawKey, length: 16)
         }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sender, side, text, timestampMs, timeLabel, quoteText, sharedURL, isGapMarker, replyToId, recalled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.sender = try c.decode(String.self, forKey: .sender)
+        self.side = try c.decode(BubbleSide.self, forKey: .side)
+        self.text = try c.decode(String.self, forKey: .text)
+        self.timestampMs = try c.decodeIfPresent(Int64.self, forKey: .timestampMs)
+        self.timeLabel = try c.decodeIfPresent(String.self, forKey: .timeLabel)
+        self.quoteText = try c.decodeIfPresent(String.self, forKey: .quoteText)
+        self.sharedURL = try c.decodeIfPresent(String.self, forKey: .sharedURL)
+        self.isGapMarker = try c.decodeIfPresent(Bool.self, forKey: .isGapMarker) ?? false
+        self.replyToId = try c.decodeIfPresent(String.self, forKey: .replyToId)
+        self.recalled = try c.decodeIfPresent(Bool.self, forKey: .recalled) ?? false
     }
 }
 

@@ -714,7 +714,8 @@ public final class ClipboardAndFileParser {
 
         // Quote / Reply
         var quoteText: String? = nil
-        if let refer = msg["referMsg"] as? [String: Any] ?? msg["quotedMessage"] as? [String: Any] {
+        let referDict = msg["referMsg"] as? [String: Any] ?? msg["quotedMessage"] as? [String: Any]
+        if let refer = referDict {
             let qs = firstNonEmpty([refer["senderName"] as? String, refer["sender"] as? String, refer["displayName"] as? String])
             let qb = cleanMessagePayload(firstNonEmpty([refer["content"] as? String, refer["text"] as? String]) ?? "")
             if !qb.isEmpty {
@@ -727,6 +728,23 @@ public final class ClipboardAndFileParser {
                 quoteText = qs.map { "\($0): \(qb)" } ?? qb
             }
         }
+        var replyTargetCandidates: [String] = []
+        for key in ["replyToMessageId", "replyTo", "reply_to", "quoteId"] {
+            if let rawID = stringValue(msg[key]), !rawID.isEmpty {
+                replyTargetCandidates.append(rawID)
+            }
+        }
+        if let refer = referDict {
+            for key in ["messageId", "platformMessageId", "serverId", "svrId", "msgSvrId", "id"] {
+                if let rawID = stringValue(refer[key]), !rawID.isEmpty {
+                    replyTargetCandidates.append(rawID)
+                }
+            }
+        }
+        let uniqueReplyTargets = Set(replyTargetCandidates)
+        let replyToId: String? = (uniqueReplyTargets.count == 1)
+            ? RawMemoryBridge.sanitizedReplyToID(uniqueReplyTargets.first)
+            : nil
         if let q = quoteText, !baseText.isEmpty, !baseText.contains(q) {
             baseText = "[回复「\(String(q.prefix(180)))」] \(baseText)"
         }
@@ -758,7 +776,8 @@ public final class ClipboardAndFileParser {
             timestampMs: tsMs,
             timeLabel: timeLabel,
             quoteText: quoteText,
-            sharedURL: explicitURL ?? TextSanitizer.extractFirstURL(from: baseText)
+            sharedURL: explicitURL ?? TextSanitizer.extractFirstURL(from: baseText),
+            replyToId: replyToId
         )
     }
 

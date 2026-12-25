@@ -386,7 +386,7 @@ struct VaultCoreTests {
         #expect(!snap.sidebarHash.isEmpty)
         // Even with zero OCR text (simulating 4 pure-emoji contacts!), avatar-band clustering MUST detect all 4 rows!
         #expect(snap.rows.count == 4)
-        #expect(snap.rows.allSatisfy(\.isPureEmojiOrUntexted))
+        #expect(snap.rows.allSatisfy { $0.isPureEmojiOrUntexted })
 
         // Standalone popout chat window (paneLeft = 0.02) MUST report hasSidebar == false
         let noSidebarGeo = sideRec.detectSidebarGeometry(
@@ -397,6 +397,93 @@ struct VaultCoreTests {
             windowFrameHeight: 700
         )
         #expect(noSidebarGeo.hasSidebar == false)
+    }
+
+    @Test("RawMemoryBridge emits Hub-aligned device_id, content_hash, recalled, and verified reply_to_id")
+    func testRawMemoryBridgeSchemaAlignment() throws {
+        #expect(
+            RawMemoryBridge.defaultDeviceID(environment: ["CONTEXT_HUB_DEVICE_ID": "vault-mac"], hostName: "other.local")
+                == "vault-mac"
+        )
+        #expect(RawMemoryBridge.defaultDeviceID(environment: [:], hostName: "mbp.local") == "mbp")
+        #expect(RawMemoryBridge.defaultDeviceID(environment: [:], hostName: "") == "mac-local")
+
+        #expect(RawMemoryBridge.sanitizedReplyToID("srv_1001") == "srv_1001")
+        #expect(RawMemoryBridge.sanitizedReplyToID("0") == nil)
+        #expect(RawMemoryBridge.sanitizedReplyToID("true") == nil)
+        #expect(RawMemoryBridge.sanitizedReplyToID("bad/id") == nil)
+
+        let draft = ChatSessionDraft(
+            title: "项目同步群",
+            isGroup: true,
+            source: .fileImport,
+            messages: [
+                ChatMessage(
+                    id: "srv_1001",
+                    sender: "Alice",
+                    side: .peer,
+                    text: "请确认今天发布窗口",
+                    timestampMs: 1_791_111_111_000,
+                    quoteText: "无原生ID的引用"
+                ),
+                ChatMessage(
+                    id: "srv_1002",
+                    sender: "我",
+                    side: .selfUser,
+                    text: "确认，走 21:00 窗口",
+                    timestampMs: 1_791_111_112_000,
+                    sharedURL: "https://example.com/release",
+                    replyToId: "srv_1001"
+                ),
+                ChatMessage(
+                    id: "srv_1003",
+                    sender: "Alice",
+                    side: .peer,
+                    text: "Alice 撤回了一条消息",
+                    timestampMs: 1_791_111_113_000,
+                    sharedURL: "https://example.com/hidden",
+                    replyToId: "srv_1001",
+                    recalled: true
+                ),
+                ChatMessage(sender: "系统", side: .system, text: "--- gap ---", isGapMarker: true),
+            ],
+            exportedAt: Date(timeIntervalSince1970: 1_791_111_100)
+        )
+
+        let events = RawMemoryBridge.buildEvents(draft: draft, deviceID: "vault-bench")
+        #expect(events.count == 3)
+        #expect(JSONSerialization.isValidJSONObject(["events": events]))
+
+        let ctx0 = try #require(events[0]["context"] as? [String: Any])
+        #expect(events[0]["device_id"] as? String == "vault-bench")
+        #expect(ctx0["recalled"] as? Bool == false)
+        #expect(ctx0["message_state"] as? String == "active")
+        #expect(ctx0["reply_to_id"] == nil)
+        let prov0 = try #require(events[0]["provenance"] as? [String: Any])
+        let hash0 = try #require(prov0["content_hash"] as? String)
+        #expect(hash0.count == 16)
+
+        let ctx1 = try #require(events[1]["context"] as? [String: Any])
+        #expect(ctx1["reply_to_id"] as? String == "srv_1001")
+        #expect(ctx1["recalled"] as? Bool == false)
+        let prov1 = try #require(events[1]["provenance"] as? [String: Any])
+        let hash1 = try #require(prov1["content_hash"] as? String)
+        #expect(hash1.count == 16 && hash1 != hash0)
+
+        let ctx2 = try #require(events[2]["context"] as? [String: Any])
+        #expect(ctx2["recalled"] as? Bool == true)
+        #expect(ctx2["message_state"] as? String == "recalled")
+        #expect(ctx2["reply_to_id"] == nil)
+        let content2 = try #require(events[2]["content"] as? [String: Any])
+        #expect(content2["url"] == nil)
+        let priv2 = try #require(events[2]["privacy"] as? [String: Any])
+        #expect(priv2["tier"] as? String == "local_only")
+        #expect(priv2["locked"] as? Bool == true)
+
+        // Legacy Codable payload without replyToId/recalled decodes cleanly
+        let legacyJSON = #"{"id":"msg_legacy","sender":"Alice","side":"peer","text":"hello","isGapMarker":false}"#
+        let decoded = try JSONDecoder().decode(ChatMessage.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.replyToId == nil && decoded.recalled == false)
     }
 }
 #endif

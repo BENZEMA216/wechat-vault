@@ -841,6 +841,12 @@ public final class UnifiedWeChatRepository: Sendable {
         if out.sharedURL == nil, let u = incoming.sharedURL {
             out.sharedURL = u
         }
+        if out.replyToId == nil, let r = incoming.replyToId {
+            out.replyToId = r
+        }
+        if incoming.recalled {
+            out.recalled = true
+        }
         return out
     }
 
